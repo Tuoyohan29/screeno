@@ -19,6 +19,15 @@ const PORT = Number(process.env.SCREENO_PORT) || 4910;
 const SEA = (() => { try { return require('node:sea').isSea(); } catch { return false; } })();
 const BASE = SEA ? path.dirname(process.execPath) : __dirname;
 const ARGS = process.argv.slice(SEA ? 1 : 2);
+const WINDOWS = process.platform === 'win32';
+const LINUX = process.platform === 'linux';
+// Fonctions propres à la plateforme (plateforme.js). Dans l'exe SEA, require ne lit pas les fichiers : le module est une ressource embarquée.
+const P = (() => {
+  if (!SEA) return require('./plateforme');
+  const m = { exports: {} };
+  new Function('module', 'exports', require('node:sea').getAsset('plateforme.js', 'utf8'))(m, m.exports);
+  return m.exports;
+})();
 const opt = (n) => { const i = ARGS.indexOf(n); return i >= 0 && ARGS[i + 1] && !ARGS[i + 1].startsWith('--') ? ARGS[i + 1] : null; };
 const DOSSIER_ESSAI = opt('--installer-dans');
 const DOSSIER_INSTALL = path.resolve(DOSSIER_ESSAI || path.join(process.env.LOCALAPPDATA || os.homedir(), 'Screeno'));
@@ -63,8 +72,8 @@ function desinstaller() {
   } else { try { fs.rmSync(DOSSIER_INSTALL, { recursive: true, force: true }); } catch {} }
   process.exit(0);
 }
-if (ARGS.includes('--desinstaller')) desinstaller();
-else if (SEA && !ARGS.includes('--serveur') && path.resolve(BASE).toLowerCase() !== DOSSIER_INSTALL.toLowerCase()) installer();
+if (ARGS.includes('--desinstaller') && WINDOWS) desinstaller(); // Linux : ./desinstaller.sh
+else if (WINDOWS && SEA &&!ARGS.includes('--serveur') && path.resolve(BASE).toLowerCase() !== DOSSIER_INSTALL.toLowerCase()) installer();
 
 const DONNEES = process.env.SCREENO_DONNEES || BASE; // dossier des fichiers d'état (cle, telephones, lien…)
 const FICHIER_CLE = path.join(DONNEES, 'cle.txt');
@@ -121,7 +130,12 @@ function lireCorps(req, cb) {
 
 // --- Cartes USB (modem du téléphone) ---
 let ipsUsb = new Set();
+function piloteLinux(nom) { // nom du pilote noyau de l'interface (rndis_host, cdc_ncm…), null si inconnu
+  try { return path.basename(fs.readlinkSync(`/sys/class/net/${nom}/device/driver`)); } catch { return null; }
+}
 function cartesUsb() {
+  if (LINUX) return Promise.resolve(P.interfacesUsbLinux(Object.keys(os.networkInterfaces()), piloteLinux));
+  if (!WINDOWS) return Promise.resolve(null);
   return new Promise((ok) => {
     execFile('wmic', ['nic', 'where', 'NetEnabled=true', 'get', 'NetConnectionID,Description', '/format:csv'], { windowsHide: true, timeout: 15000 }, (err, sortie) => {
       if (err) return ok(null);
@@ -157,7 +171,7 @@ function annoncer() {
     .then(() => log('Lien envoyé sur Telegram')).catch((e) => log('Telegram :', e.message));
 }
 
-// --- Capture (PowerShell), active seulement s'il y a des spectateurs ---
+// --- Capture : PowerShell (Windows), ffmpeg x11grab ou grim (Linux) ; active seulement s'il y a des spectateurs ---
 // Dans l'exe, capture.ps1 est embarqué : on l'écrit à côté de l'exe (avec BOM pour PowerShell 5.1).
 function fichierCapture() {
   if (!SEA) return path.join(__dirname, 'capture.ps1');
@@ -165,27 +179,79 @@ function fichierCapture() {
   fs.writeFileSync(f, '﻿' + require('node:sea').getAsset('capture.ps1', 'utf8'));
   return f;
 }
-let capture = null, derniere = null, arretPrevu = null;
+let capture = null, derniere = null, arretPrevu = null, erreurCapture = null, dernierDepart = 0;
 const spectateurs = new Set();
-function demarrerCapture() {
-  if (arretPrevu) { clearTimeout(arretPrevu); arretPrevu = null; }
-  if (capture) return;
-  log('Capture : démarrage');
-  const scriptCapture = fichierCapture();
-  capture = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptCapture], { windowsHide: true });
+function surImage(img) { derniere = img; for (const r of spectateurs) envoyerImage(r, img); }
+// Fin d'une capture (quelle que soit la plateforme) : relance dans 1 s s'il y a des spectateurs, 5 s si elle vient de tomber en panne.
+function finCapture(moi, code) {
+  if (capture !== moi) return;
+  log('Capture arrêtée, code', code); capture = null;
+  if (spectateurs.size) setTimeout(demarrerCapture, Date.now() - dernierDepart < 3000 ? 5000 : 1000);
+}
+function captureWindows() {
+  const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fichierCapture()], { windowsHide: true });
   let tampon = Buffer.alloc(0);
-  capture.stdout.on('data', (d) => {
+  p.stdout.on('data', (d) => {
     tampon = Buffer.concat([tampon, d]);
     while (tampon.length >= 4) {
       const n = tampon.readInt32LE(0);
       if (n <= 0 || n > 50e6) { tampon = Buffer.alloc(0); break; }
       if (tampon.length < 4 + n) break;
-      derniere = tampon.subarray(4, 4 + n); tampon = tampon.subarray(4 + n);
-      for (const r of spectateurs) envoyerImage(r, derniere);
+      const img = tampon.subarray(4, 4 + n); tampon = tampon.subarray(4 + n);
+      surImage(img);
     }
   });
-  capture.stderr.on('data', (d) => log('capture.ps1 :', String(d).trim().slice(0, 300)));
-  capture.on('exit', (c) => { log('Capture arrêtée, code', c); capture = null; if (spectateurs.size) setTimeout(demarrerCapture, 1000); });
+  p.stderr.on('data', (d) => log('capture.ps1 :', String(d).trim().slice(0, 300)));
+  p.on('exit', (c) => finCapture(p, c));
+  return p;
+}
+// Linux X11 : ffmpeg x11grab écrit un flux mjpeg sur sa sortie ; on le découpe sur les marqueurs JPEG.
+function captureFfmpeg(choix, env) {
+  const p = spawn(choix.commande, choix.args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const pousser = P.decouperJpeg();
+  p.stdout.on('data', (d) => { for (const img of pousser(d)) surImage(img); });
+  p.stderr.on('data', (d) => log('ffmpeg :', String(d).trim().slice(0, 300)));
+  p.on('error', (e) => { erreurCapture = e.code === 'ENOENT' ? 'ffmpeg est introuvable : installez-le (sudo apt install ffmpeg).' : 'ffmpeg : ' + e.message; log(erreurCapture); finCapture(p, e.code || 'erreur'); });
+  p.on('exit', (c) => finCapture(p, c));
+  return p;
+}
+// Linux Wayland : grim (une image JPEG par appel), en boucle à ~7 images/s.
+function captureGrim(choix, env) {
+  let fini = false, courant = null, echecs = 0;
+  const moi = { kill() { fini = true; if (courant) courant.kill(); finCapture(moi, 0); } };
+  const echec = (msg) => { fini = true; erreurCapture = msg; log(msg); finCapture(moi, 1); };
+  const tour = () => {
+    if (fini) return;
+    const t0 = Date.now(), morceaux = [];
+    const p = courant = spawn(choix.commande, choix.args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    p.stdout.on('data', (d) => morceaux.push(d));
+    p.stderr.on('data', (d) => log('grim :', String(d).trim().slice(0, 300)));
+    p.on('error', (e) => echec(e.code === 'ENOENT' ? 'grim est introuvable : installez-le (sudo apt install grim) ou ouvrez une session X11.' : 'grim : ' + e.message));
+    p.on('close', (code) => {
+      if (fini || courant !== p) return;
+      if (code === 0 && morceaux.length) { echecs = 0; surImage(Buffer.concat(morceaux)); }
+      else if (++echecs >= 3) return echec('grim ne peut pas capturer cet écran (Wayland sans wlr-screencopy, ex. GNOME ou KDE) : ouvrez une session X11.');
+      setTimeout(tour, Math.max(30, 140 - (Date.now() - t0)));
+    });
+  };
+  setImmediate(tour); // après l'affectation de `capture`, pour que finCapture reconnaisse cette capture
+  return moi;
+}
+function environnementLinux() {
+  const ls = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+  const uid = process.getuid ? process.getuid() : 0;
+  const run = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
+  return P.environnementEcran(process.env, { x11: ls('/tmp/.X11-unix'), wayland: ls(run) }, fs.existsSync, os.homedir(), uid);
+}
+function demarrerCapture() {
+  if (arretPrevu) { clearTimeout(arretPrevu); arretPrevu = null; }
+  if (capture) return;
+  const env = LINUX ? environnementLinux() : process.env;
+  const choix = P.choisirCapture(process.platform, env);
+  if (choix.type === 'aucun') { erreurCapture = choix.erreur; log('Capture impossible :', choix.erreur); return; }
+  log('Capture : démarrage (' + choix.type + ')');
+  erreurCapture = null; dernierDepart = Date.now();
+  capture = choix.type === 'powershell' ? captureWindows() : choix.type === 'ffmpeg' ? captureFfmpeg(choix, env) : captureGrim(choix, env);
 }
 function arreterCaptureSiPersonne() {
   if (spectateurs.size || arretPrevu) return;
@@ -198,31 +264,14 @@ function envoyerImage(res, img) {
 }
 
 // --- Page du téléphone ---
-const page = (ip) => `<!doctype html><html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=12, user-scalable=yes">
-<title>Screeno</title><style>
-html,body{margin:0;background:#000;color:#ccc;font:14px sans-serif}
-img{display:block;width:100%;height:auto}
-#barre{position:fixed;top:6px;right:6px;display:flex;gap:6px;opacity:.75}
-button,a.bouton{font-size:14px;padding:6px 10px;border:0;border-radius:6px;background:#222;color:#fff;text-decoration:none}
-a.appli{background:#0a6}
-#etat{padding:8px}
-</style></head><body>
-<div id="etat">Connexion au PC…</div>
-<img id="ecran" alt="Écran du PC">
-<div id="barre"><a class="bouton appli" href="intent://${ip}:${PORT}/?k=${CLE}#Intent;scheme=screeno;package=ci.socaf.screeno;end">Ouvrir dans l'appli Screeno</a><button id="plein">Plein écran</button><button id="recharger">↻</button></div>
-<script>
-const img = document.getElementById('ecran'), etat = document.getElementById('etat');
-function lancer(){ img.src = '/flux?t=' + Date.now(); }
-img.onload = () => { etat.style.display = 'none'; };
-img.onerror = () => { etat.style.display = 'block'; etat.textContent = 'PC injoignable, nouvel essai…'; setTimeout(lancer, 3000); };
-document.getElementById('recharger').onclick = lancer;
-document.getElementById('plein').onclick = () => {
-  const d = document.documentElement;
-  (d.requestFullscreen ? d.requestFullscreen() : Promise.resolve()).then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(()=>{})).catch(()=>{});
+// Page autonome (page.html : CSS, JS, SVG et polices en base64, aucune ressource externe).
+// Lue une fois au démarrage ; dans l'exe SEA c'est une ressource embarquée. __NOM__ et __LIEN_APPLI__ sont remplacés à chaque envoi.
+const PAGE_MODELE = SEA ? require('node:sea').getAsset('page.html', 'utf8') : fs.readFileSync(path.join(__dirname, 'page.html'), 'utf8');
+const echapperHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const page = (ip) => {
+  const lien = `intent://${ip}:${PORT}/?k=${CLE}#Intent;scheme=screeno;package=ci.socaf.screeno;end`;
+  return PAGE_MODELE.split('__LIEN_APPLI__').join(echapperHtml(lien)).split('__NOM__').join(echapperHtml(NOM));
 };
-lancer();
-</script></body></html>`;
 
 function surCarteUsb(req) {
   return ipsUsb.has(String(req.socket.localAddress || '').replace(/^::ffff:/, ''));
@@ -269,7 +318,7 @@ http.createServer((req, res) => {
     return;
   }
   if (u.pathname === '/image.jpg') {
-    if (!derniere) { demarrerCapture(); arreterCaptureSiPersonne(); res.writeHead(503); return res.end('Capture en cours de démarrage, rechargez.'); }
+    if (!derniere) { demarrerCapture(); arreterCaptureSiPersonne(); res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(erreurCapture || 'Capture en cours de démarrage, rechargez.'); }
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' });
     return res.end(derniere);
   }

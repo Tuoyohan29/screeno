@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -25,6 +27,43 @@ class ZoomView(context: Context) : View(context) {
     private var utilisateurAZoome = false
     private val peinture = Paint(Paint.FILTER_BITMAP_FLAG)
 
+    /** Appelé à chaque changement de zoom (100 = image entière dans l'écran). */
+    var surZoom: ((Int) -> Unit)? = null
+    /** Appelé quand un doigt se pose : la barre du haut réapparaît. */
+    var surToucher: (() -> Unit)? = null
+
+    // Connexion perdue : dernière image floutée (réduite puis agrandie) et assombrie.
+    private var floue: Bitmap? = null
+    private var perdue = false
+    private val peintureFloue = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        val m = ColorMatrix().apply { setSaturation(0.3f) }
+        m.postConcat(ColorMatrix(floatArrayOf(.55f, 0f, 0f, 0f, 0f, 0f, .55f, 0f, 0f, 0f, 0f, 0f, .55f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
+        colorFilter = ColorMatrixColorFilter(m)
+    }
+
+    fun pourcent(): Int = if (ajustee <= 0f) 100 else Math.round(echelle / ajustee * 100f)
+
+    private fun annoncerZoom() { surZoom?.invoke(pourcent()) }
+
+    /** Boutons − et + de la barre : zoom au centre de l'écran. */
+    fun zoomerDe(facteur: Float) {
+        if (largeurImage == 0) return
+        utilisateurAZoome = true
+        appliquerEchelle((echelle * facteur).coerceIn(ajustee, echelleMax()), width / 2f, height / 2f)
+        if (echelle <= ajustee * 1.001f) { utilisateurAZoome = false; echelle = ajustee; centrer() }
+        corriger(); invalidate(); annoncerZoom()
+    }
+
+    /** Active ou coupe l'effet « connexion perdue » sur la dernière image. */
+    fun perdu(actif: Boolean) {
+        if (actif == perdue) return
+        perdue = actif
+        floue = if (actif) image?.let { b ->
+            try { Bitmap.createScaledBitmap(b, maxOf(1, b.width / 12), maxOf(1, b.height / 12), true) } catch (_: Exception) { null }
+        } else null
+        invalidate()
+    }
+
     private var dernierFocusX = 0f
     private var dernierFocusY = 0f
 
@@ -42,13 +81,13 @@ class ZoomView(context: Context) : View(context) {
             ty += d.focusY - dernierFocusY
             dernierFocusX = d.focusX; dernierFocusY = d.focusY
             utilisateurAZoome = true
-            corriger(); invalidate()
+            corriger(); invalidate(); annoncerZoom()
             return true
         }
     })
 
     private val gestes = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent) = true
+        override fun onDown(e: MotionEvent): Boolean { surToucher?.invoke(); return true }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (zoom.isInProgress) return false
@@ -67,7 +106,7 @@ class ZoomView(context: Context) : View(context) {
                 appliquerEchelle(cible, e.x, e.y)
                 utilisateurAZoome = true
             }
-            corriger(); invalidate()
+            corriger(); invalidate(); annoncerZoom()
             return true
         }
     })
@@ -103,6 +142,7 @@ class ZoomView(context: Context) : View(context) {
     }
 
     fun afficher(b: Bitmap) {
+        if (perdue) perdu(false)
         val changee = b.width != largeurImage || b.height != hauteurImage
         image = b
         if (changee) {
@@ -125,7 +165,11 @@ class ZoomView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(tx, ty)
         canvas.scale(echelle, echelle)
-        canvas.drawBitmap(b, 0f, 0f, peinture)
+        val f = floue
+        if (perdue && f != null) {
+            canvas.scale(b.width.toFloat() / f.width, b.height.toFloat() / f.height)
+            canvas.drawBitmap(f, 0f, 0f, peintureFloue)
+        } else canvas.drawBitmap(b, 0f, 0f, if (perdue) peintureFloue else peinture)
         canvas.restore()
     }
 

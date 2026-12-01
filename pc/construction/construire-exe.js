@@ -1,4 +1,4 @@
-// Fabrique livrables/Screeno.exe : Node SEA (server.js + capture.ps1 embarqué), sans fenêtre console.
+// Fabrique livrables/Screeno.exe : Node SEA (server.js + page.html, capture.ps1 et plateforme.js embarqués), sans fenêtre console.
 // Usage : cd pc/construction && npm install && node construire-exe.js
 const fs = require('fs');
 const path = require('path');
@@ -17,7 +17,7 @@ fs.writeFileSync(config, JSON.stringify({
   main: path.join(pc, 'server.js'),
   output: blob,
   disableExperimentalSEAWarning: true,
-  assets: { 'capture.ps1': path.join(pc, 'capture.ps1') },
+  assets: { 'page.html': path.join(pc, 'page.html'), 'capture.ps1': path.join(pc, 'capture.ps1'), 'plateforme.js': path.join(pc, 'plateforme.js') },
 }));
 execFileSync(process.execPath, ['--experimental-sea-config', config], { stdio: 'inherit' });
 

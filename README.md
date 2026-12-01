@@ -9,7 +9,7 @@ Screeno sert quand l'écran d'un PC est cassé, éteint ou absent : on branche l
 Screeno ne fait **que** retransmettre l'écran (lecture seule : pas de clavier ni de souris à distance).
 
 ```
- PC Windows                                   Téléphone Android
+ PC Windows ou Linux                          Téléphone Android
 ┌──────────────────────┐   câble USB        ┌─────────────────────────┐
 │ pc/server.js (Node)  │◄──modem USB───────►│ appli Screeno (Kotlin)  │
 │ capture l'écran      │  HTTP, port 4910   │ trouve le PC, affiche   │
@@ -21,7 +21,8 @@ Screeno ne fait **que** retransmettre l'écran (lecture seule : pas de clavier n
 
 | Dossier | Rôle |
 |---|---|
-| `pc/` | Serveur PC : Node.js sans dépendance + `capture.ps1` (PowerShell, capture d'écran). Windows. |
+| `pc/` | Serveur PC : Node.js sans dépendance. Windows : `capture.ps1` (PowerShell). Linux : `ffmpeg` (X11) ou `grim` (Wayland). Tests : `cd pc && node --test`. |
+| `installer.sh`, `desinstaller.sh` | Installation / désinstallation sous Linux (Kali, Xfce). |
 | `android/` | Appli Android (Kotlin, une activité, aucune bibliothèque externe, minSdk 26, paquet `ci.socaf.screeno`). |
 
 ## Installer
@@ -36,6 +37,16 @@ Pour le public : **un seul fichier**, `Screeno.exe` (onglet **Releases** du dép
 
 Options en ligne de commande : `Screeno.exe --desinstaller` (arrête Screeno, enlève raccourcis et dossier, clé comprise) · `--installer-dans <dossier>` (essai : tout, raccourcis compris, reste dans ce dossier) · `--pas-de-demarrage` (ni raccourci Démarrage, ni lancement, ni message) · `--serveur` (lance le serveur directement).
 Fabriquer l'exe : `cd pc/construction && npm install && node construire-exe.js` (Node ≥ 20 ; exe SEA de ~90 Mo, `capture.ps1` embarqué). Il n'est pas signé : Windows SmartScreen peut demander « Exécuter quand même ».
+
+### 0 bis. Installer sur Linux / Kali
+
+```
+git clone https://github.com/Tuoyohan29/screeno
+cd screeno
+./installer.sh
+```
+
+Le script installe `nodejs` et `ffmpeg` avec apt s'ils manquent (sudo seulement pour apt), copie Screeno dans `~/.local/share/screeno`, crée le service systemd utilisateur `screeno.service` (démarre à l'ouverture de session) et le raccourci Xfce **Ctrl+Alt+S** (fenêtre d'appairage de 2 minutes), lance Screeno puis affiche « Screeno est installé ». `./desinstaller.sh` enlève tout, clé comprise. Prévu pour Xfce/X11 (capture `ffmpeg x11grab`) ; en session Wayland, `grim` est utilisé (compositeurs wlroots seulement). Voir aussi les limites ci-dessous.
 
 ### 1. Le PC (Windows), à partir des sources
 Prérequis : [Node.js](https://nodejs.org) (≥ 18) et Windows PowerShell (présent par défaut).
@@ -76,11 +87,12 @@ Prérequis du build : JDK 17 ou plus, SDK Android (plateforme 34, build-tools 34
 4. **Première fois seulement (appairage, automatique)** : rien à faire sur le téléphone. Au premier PC trouvé, l'appli demande sa clé au PC (`POST /appairer`) et la garde. Le PC accepte le **premier téléphone** qui se présente ; ensuite sa fenêtre d'appairage se ferme.
    - **Ajouter un autre téléphone** (ou ré-appairer après une réinstallation) : sur le PC, appuyer sur **Ctrl+Alt+S** (relance de Screeno), puis ouvrir l'appli sur le téléphone **dans les 2 minutes**. Si la fenêtre est fermée, l'appli affiche « Sur le PC, appuyez sur Ctrl+Alt+S puis réessayez dans les 2 minutes. »
    - Les téléphones appairés sont notés dans `pc/telephones.json` (non versionné) ; tant que cette liste est vide, la fenêtre reste ouverte. Tous ont la même clé : pour en révoquer un, changer la clé (voir Sécurité).
-5. Ouvrir Screeno : **si un seul PC est trouvé, son écran s'ouvre tout de suite**, en plein écran paysage, sans liste ni clic. S'il y en a plusieurs, l'appli affiche **« PC détecté : <nom> »** pour chacun : toucher celui voulu.
+5. Ouvrir Screeno : un écran de chargement, puis (au tout premier lancement seulement) trois étapes illustrées (brancher, activer le Modem USB, voir l'écran). Ensuite **si un seul PC est trouvé, son écran s'ouvre tout de suite**, en plein écran paysage, sans liste ni clic. S'il y en a plusieurs, l'appli propose **« Choisissez votre PC »** avec une carte par PC : toucher celui voulu. Le bouton **?** ouvre l'aide ; « Modem USB pas activé ? » montre le chemin exact dans Android (Samsung et autres) et ouvre les réglages.
    - **Zoom** : pincer à deux doigts. **Déplacer** : glisser. **Double tap** : zoom / retour à l'écran entier.
-   - L'écran du téléphone reste allumé. Retour ou ✕ : retour à l'accueil.
-   - Si le câble est débranché puis rebranché, l'appli se reconnecte toute seule (même si l'adresse du PC a changé).
-6. Si la détection automatique échoue, saisir `IP:port` dans le champ de connexion manuelle (l'adresse du PC est dans le journal du serveur : `Cartes USB : …`).
+   - Une barre discrète en haut (quitter, nom du PC et force du lien, zoom − / +, aide) se cache après 3 secondes et revient au toucher. À la première ouverture, une aide montre les trois gestes.
+   - L'écran du téléphone reste allumé. Retour ou ✕ : retour à la recherche.
+   - Si le câble est débranché puis rebranché, l'appli affiche « On se reconnecte… » sur la dernière image floutée et se reconnecte toute seule (même si l'adresse du PC a changé).
+6. Si la détection automatique échoue, saisir `IP:port` dans « Connexion manuelle (secours) », en bas de l'aide (bouton **?**) (l'adresse du PC est dans le journal du serveur : `Cartes USB : …`).
 
 Le **plan de secours** sans appli reste possible : ouvrir le lien `http://<ip>:4910/?k=<clé>` dans le navigateur du téléphone.
 
@@ -103,7 +115,7 @@ Le **plan de secours** sans appli reste possible : ouvrir le lien `http://<ip>:4
 
 ## Limites connues
 
-- Serveur PC : Windows seulement (capture via PowerShell / .NET).
+- Serveur PC : Windows (capture via PowerShell / .NET) et Linux (X11 avec `ffmpeg`, Wayland avec `grim` sur les compositeurs wlroots ; GNOME et KDE sous Wayland ne sont pas pris en charge : ouvrir une session X11). Pas de macOS. Sous Linux, le curseur est dessiné par ffmpeg (pas entouré de rouge).
 - Pas de son, pas de contrôle à distance.
 - Si le PC a plusieurs écrans, tout le bureau virtuel est diffusé.
 

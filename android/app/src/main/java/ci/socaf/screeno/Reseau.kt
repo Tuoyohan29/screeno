@@ -63,6 +63,15 @@ class Reglages(context: Context) {
     }
 
     fun aUnAppairage() = cles().length() > 0 || cle.isNotEmpty()
+
+    /** Les 3 étapes du premier lancement ont été vues (ou passées). */
+    var introVue: Boolean
+        get() = p.getBoolean("intro_vue", false)
+        set(v) = p.edit().putBoolean("intro_vue", v).apply()
+    /** L'aide des trois gestes a été montrée (1re ouverture de l'écran du PC). */
+    var gestesVus: Boolean
+        get() = p.getBoolean("gestes_vus", false)
+        set(v) = p.edit().putBoolean("gestes_vus", v).apply()
 }
 
 object Reseau {

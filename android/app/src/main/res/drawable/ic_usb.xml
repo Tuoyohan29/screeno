@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icône « usb » (trait 2, arrondi), teintée dans le code -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12 3v14m0 0a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM12 3 9.5 6h5L12 3ZM12 13l-4-2.5V8m4 7.5 4-2.5v-2.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M7,6.5h2a0.5,0.5 0 0 1 0.5,0.5v1.5a0.5,0.5 0 0 1 -0.5,0.5h-2a0.5,0.5 0 0 1 -0.5,-0.5v-1.5a0.5,0.5 0 0 1 0.5,-0.5z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M14.6,9.5a1.4,1.4 0 1,0 2.8,0a1.4,1.4 0 1,0 -2.8,0z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

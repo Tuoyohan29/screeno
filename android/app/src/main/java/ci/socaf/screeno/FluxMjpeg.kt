@@ -20,8 +20,8 @@ class FluxMjpeg(
     interface Ecouteur {
         /** Une nouvelle image est prête (appelé sur le thread principal). */
         fun surImage(image: Bitmap)
-        /** Texte d'état (« En direct », « Reconnexion… »), thread principal. */
-        fun surEtat(texte: String, enDirect: Boolean)
+        /** Texte d'état (« En direct », « Reconnexion… »), thread principal ; `essai` = nombre de coupures depuis la dernière image reçue. */
+        fun surEtat(texte: String, enDirect: Boolean, essai: Int)
         /** Le PC a refusé la clé (401). */
         fun surCleRefusee()
         /** Le PC a changé d'adresse après une reconnexion. */
@@ -45,7 +45,7 @@ class FluxMjpeg(
         fil?.interrupt()
     }
 
-    private fun etat(t: String, direct: Boolean) { ui.post { if (actif) ecouteur.surEtat(t, direct) } }
+    private fun etat(t: String, direct: Boolean, essai: Int) { ui.post { if (actif) ecouteur.surEtat(t, direct, essai) } }
 
     private fun boucle() {
         var pc = pcDepart
@@ -55,7 +55,7 @@ class FluxMjpeg(
         var indice = 0
         while (actif) {
             try {
-                etat(if (echecs == 0) "Connexion à ${pc.nom}…" else "Reconnexion à ${pc.nom}…", false)
+                etat(if (echecs == 0) "Connexion à ${pc.nom}…" else "Reconnexion à ${pc.nom}…", false, echecs)
                 val c = URL("http://${pc.ip}:${pc.port}/flux").openConnection() as HttpURLConnection
                 connexion = c
                 c.connectTimeout = 2500
@@ -84,7 +84,7 @@ class FluxMjpeg(
                         val a = image
                         indice = (indice + 1) % anneau.size
                         ui.post { if (actif) ecouteur.surImage(a) }
-                        if (premiere) { premiere = false; echecs = 0; etat("En direct", true) }
+                        if (premiere) { premiere = false; echecs = 0; etat("En direct", true, 0) }
                     }
                 }
             } catch (e: Exception) {
@@ -94,7 +94,7 @@ class FluxMjpeg(
                 try { connexion?.disconnect() } catch (_: Exception) {}
             }
             if (!actif) return
-            etat("Reconnexion à ${pc.nom}…", false)
+            etat("Reconnexion à ${pc.nom}…", false, echecs)
             // Câble rebranché : l'adresse du PC change souvent. Après quelques échecs, on le cherche de nouveau.
             if (echecs >= 2) {
                 val trouves = Reseau.chercher(port)

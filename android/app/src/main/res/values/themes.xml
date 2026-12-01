@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Screeno" parent="@android:style/Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">@color/fond</item>
-        <item name="android:statusBarColor">@color/fond</item>
-        <item name="android:navigationBarColor">@color/fond</item>
+    <style name="Theme.Screeno" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <!-- Fond bleu dès la première image : l'écran de chargement prend le relais sans éclair blanc -->
+        <item name="android:windowBackground">@color/bleu</item>
+        <item name="android:statusBarColor">@color/bleu</item>
+        <item name="android:navigationBarColor">@color/bleu</item>
     </style>
 </resources>

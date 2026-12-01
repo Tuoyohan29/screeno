@@ -1,25 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Logo Screeno : un écran d'où sort le câble USB qui dessine un S, prise citron au bout (repère 64 x 72) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Écran -->
-    <path
-        android:fillColor="#4DA3FF"
-        android:pathData="M30,36 L78,36 Q81,36 81,39 L81,63 Q81,66 78,66 L30,66 Q27,66 27,63 L27,39 Q27,36 30,36 Z" />
-    <path
-        android:fillColor="#0E1116"
-        android:pathData="M32,41 L76,41 L76,61 L32,61 Z" />
-    <!-- Pied -->
-    <path
-        android:fillColor="#4DA3FF"
-        android:pathData="M48,66 L60,66 L62,74 L46,74 Z" />
-    <path
-        android:fillColor="#4DA3FF"
-        android:pathData="M40,74 L68,74 L68,77 L40,77 Z" />
-    <!-- Curseur rouge -->
-    <path
-        android:fillColor="#FF4D4D"
-        android:pathData="M54,46 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <group
+        android:scaleX="0.66"
+        android:scaleY="0.66"
+        android:translateX="32.9"
+        android:translateY="30.2">
+        <path
+            android:pathData="M13,3h38a10,10 0 0 1 10,10v16a10,10 0 0 1 -10,10h-38a10,10 0 0 1 -10,-10v-16a10,10 0 0 1 10,-10z"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="5.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M44,37v3.5c0,4.5 -3.5,7.5 -8,7.5H22c-5,0 -9,3.8 -9,8.5s4,8.5 9,8.5h14"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="5.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#C8F53A"
+            android:pathData="M40,59h8a4,4 0 0 1 4,4v4a4,4 0 0 1 -4,4h-8a4,4 0 0 1 -4,-4v-4a4,4 0 0 1 4,-4z" />
+    </group>
 </vector>

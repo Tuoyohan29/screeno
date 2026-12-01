@@ -4,71 +4,77 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.text.InputType
-import android.util.TypedValue
-import android.view.Gravity
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
-import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Une seule activité, deux écrans : l'accueil (recherche du PC sur le câble USB) et le direct (écran du PC, zoomable).
+ * Une seule activité. Écrans (planche de design) : 01 chargement · 02-04 premier lancement · 05 recherche du PC (+ 06 feuille Modem USB)
+ * · 07 appairage refusé · 08 écran du PC en direct (+ 09 aide des gestes, 10 connexion perdue) · 11 aide.
+ * Le comportement de 0.2.0 ne change pas : appairage automatique, un seul PC trouvé = ouverture directe.
  */
 class MainActivity : Activity(), FluxMjpeg.Ecouteur {
-    private lateinit var reglages: Reglages
+    private enum class Ecran { CHARGEMENT, INTRO, RECHERCHE, REFUS, AIDE, DIRECT }
 
-    // Accueil
-    private lateinit var accueil: ScrollView
-    private lateinit var statut: TextView
-    private lateinit var listePc: LinearLayout
-    private lateinit var messageCle: TextView
-    private lateinit var champManuel: EditText
+    private lateinit var ui: Ui
+    private lateinit var reglages: Reglages
+    private val rythme = Handler(Looper.getMainLooper())
+
+    private var ecran = Ecran.CHARGEMENT
+    private var etapeIntro = 1
+    private var recherche: EcranRecherche? = null
+    private var retourAide = Ecran.RECHERCHE
+    private var refusPc: Pc? = null
+    private var refusAide = ""
 
     // Direct
     private var direct: FrameLayout? = null
     private var vue: ZoomView? = null
-    private var etatDirect: TextView? = null
+    private var surcouche: DirectOverlay? = null
     private var flux: FluxMjpeg? = null
     private var pcAffiche: Pc? = null
+    private var imagesDepuisTic = 0
+    private var forceLien = 3
+    private var enDirectMaintenant = false
 
     @Volatile private var generationRecherche = 0
-    private var dernierResultat: List<Pc> = emptyList()
+    private var dernieresCartes: List<CarteUsb> = emptyList()
+    private var dernierPcs: List<Pc> = emptyList()
+    private var debutRecherche = 0L
 
     // Ouverture automatique : un seul PC trouvé = l'écran s'ouvre sans clic (sauf si on vient de le fermer soi-même).
     private var autoOuvrir = true
     private var visible = false
     private var appairageEnCours = false
     private var refusePour: String? = null
+    private var note: String? = null
 
-    private val BG = Color.parseColor("#0E1116")
-    private val TEXTE = Color.parseColor("#E6EDF3")
-    private val DISCRET = Color.parseColor("#8B949E")
-    private val ACCENT = Color.parseColor("#4DA3FF")
-    private val VERT = Color.parseColor("#2EA043")
-    private val ORANGE = Color.parseColor("#D29922")
-    private val ROUGE = Color.parseColor("#F85149")
+    private val ticLien = object : Runnable {
+        override fun run() {
+            val n = imagesDepuisTic
+            imagesDepuisTic = 0
+            forceLien = if (n >= 5) 3 else if (n >= 2) 2 else 1
+            val nom = pcAffiche?.nom ?: ""
+            if (enDirectMaintenant) surcouche?.majEtat(DirectOverlay.DIRECT, nom, 0, forceLien)
+            rythme.postDelayed(this, 1000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ui = Ui(this)
         reglages = Reglages(this)
-        accueil = construireAccueil()
-        montrerAccueil()
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        montrerChargement()
         traiterIntent(intent)
     }
 
@@ -95,7 +101,101 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (direct != null) fermerDirect() else super.onBackPressed()
+        when (ecran) {
+            Ecran.DIRECT -> if (surcouche?.gestesOuverts() == true) surcouche?.fermerGestes() else fermerDirect()
+            Ecran.AIDE -> quitterAide()
+            Ecran.REFUS -> montrerRecherche()
+            Ecran.RECHERCHE -> if (recherche?.fermerFeuille() != true) super.onBackPressed()
+            Ecran.INTRO -> if (etapeIntro > 1) montrerIntro(etapeIntro - 1) else super.onBackPressed()
+            else -> super.onBackPressed()
+        }
+    }
+
+    // ---------------------------------------------------------------- Navigation entre les écrans
+
+    private fun afficher(v: View, fond: Int, iconesSombres: Boolean) {
+        setContentView(v)
+        barres(fond, iconesSombres)
+        if (ui.anime) { v.alpha = 0f; v.animate().alpha(1f).setDuration(250).start() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun barres(fond: Int, iconesSombres: Boolean) {
+        window.statusBarColor = fond
+        window.navigationBarColor = fond
+        if (Build.VERSION.SDK_INT >= 30) {
+            val masque = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (iconesSombres) masque else 0, masque)
+        } else {
+            var f = window.decorView.systemUiVisibility
+            val m = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            f = if (iconesSombres) f or m else f and m.inv()
+            window.decorView.systemUiVisibility = f
+        }
+    }
+
+    private fun montrerChargement() {
+        ecran = Ecran.CHARGEMENT
+        afficher(EcranChargement(this, ui), Couleur.BLEU, false)
+        rythme.postDelayed({ apresChargement() }, if (ui.anime) 2800L else 600L)
+    }
+
+    private fun apresChargement() {
+        if (ecran != Ecran.CHARGEMENT) return
+        if (!reglages.introVue && !reglages.aUnAppairage()) montrerIntro(1) else montrerRecherche()
+    }
+
+    private fun montrerIntro(n: Int) {
+        ecran = Ecran.INTRO
+        etapeIntro = n
+        recherche = null
+        afficher(EcranIntro(this, ui, n,
+            surSuivant = { if (n < 3) montrerIntro(n + 1) else finIntro() },
+            surPasser = { finIntro() },
+            surReglages = { ouvrirReglagesPartage(this) },
+            surRevoir = { montrerIntro(1) }), Couleur.BLANC, true)
+    }
+
+    private fun finIntro() {
+        reglages.introVue = true
+        montrerRecherche()
+    }
+
+    private fun montrerRecherche() {
+        ecran = Ecran.RECHERCHE
+        if (debutRecherche == 0L) debutRecherche = SystemClock.elapsedRealtime()
+        val r = EcranRecherche(this, ui, debutRecherche,
+            surAide = { montrerAide(1, Ecran.RECHERCHE) },
+            surServeur = { montrerAide(1, Ecran.RECHERCHE) },
+            surReglages = { ouvrirReglagesPartage(this) },
+            surPc = { agir(it, aLaMain = true) })
+        recherche = r
+        afficher(r, Couleur.BLANC, true)
+        rafraichirRecherche()
+        traiterResultats()
+    }
+
+    private fun montrerRefus(pc: Pc, aide: String) {
+        if (ecran == Ecran.DIRECT) return
+        ecran = Ecran.REFUS
+        refusPc = pc; refusAide = aide
+        recherche = null
+        afficher(EcranRefus(this, ui, pc.nom, aide,
+            surAide = { montrerAide(1, Ecran.REFUS) },
+            surReessayer = { agir(pc, aLaMain = true) },
+            surPourquoi = { montrerAide(2, Ecran.REFUS) }), Couleur.BLANC, true)
+    }
+
+    private fun montrerAide(chapitre: Int, retour: Ecran) {
+        retourAide = retour
+        ecran = Ecran.AIDE
+        recherche = null
+        afficher(EcranAide(this, ui, chapitre, versionApp(), surRetour = { quitterAide() }, surConnexionManuelle = { connexionManuelle(it) }), Couleur.BLANC, true)
+    }
+
+    private fun quitterAide() {
+        val pc = refusPc
+        if (retourAide == Ecran.REFUS && pc != null) montrerRefus(pc, refusAide) else montrerRecherche()
     }
 
     // ---------------------------------------------------------------- Appairage (screeno://ip:port/?k=clé)
@@ -115,13 +215,11 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
         reglages.dernierHote = hote
         reglages.dernierPort = port
         Toast.makeText(this, "Appairage enregistré", Toast.LENGTH_SHORT).show()
-        majMessageCle()
         Thread {
             val pc = Reseau.presence(hote, port, 1500, 2000)
             runOnUiThread {
                 if (pc != null) {
                     reglages.enregistrer(pc.nom, cle.lowercase())
-                    majMessageCle()
                     Toast.makeText(this, "Appairé avec ${pc.nom}", Toast.LENGTH_SHORT).show()
                     ouvrirDirect(pc, cle.lowercase())
                 } else {
@@ -164,33 +262,25 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
     private fun arreterRecherche() { generationRecherche++ }
 
     private fun afficherResultats(cartes: List<CarteUsb>, pcs: List<Pc>) {
-        dernierResultat = pcs
-        if (cartes.isEmpty()) {
-            statut.setTextColor(ORANGE)
-            statut.text = "Aucun modem USB détecté.\nBranchez le câble au PC, puis activez Réglages › Connexions › Point d'accès mobile et modem › Modem USB."
-        } else if (pcs.isEmpty()) {
-            statut.setTextColor(DISCRET)
-            statut.text = "Modem USB : ${cartes.joinToString { "${it.nom} (${it.ip})" }}\nRecherche du PC… Vérifiez que Screeno tourne sur le PC."
-        } else {
-            statut.setTextColor(VERT)
-            statut.text = "Modem USB : ${cartes.joinToString { it.nom }}"
-        }
-        listePc.removeAllViews()
-        for (pc in pcs) {
-            val connu = reglages.cleDe(pc.nom) != null
-            val b = Button(this).apply {
-                isAllCaps = false
-                text = "PC détecté : ${pc.nom}\n${pc.adresse}" + if (connu) "" else "\nPremière connexion : appairage automatique"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                setTextColor(Color.WHITE)
-                background = fond(VERT, 16f)
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                setOnClickListener { agir(pc, aLaMain = true) }
-            }
-            listePc.addView(b, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        }
-        // Un seul PC trouvé : on y va sans liste ni clic (connu = ouverture ; inconnu = appairage puis ouverture).
-        if (pcs.size == 1 && autoOuvrir && direct == null) agir(pcs[0], aLaMain = false)
+        dernieresCartes = cartes
+        dernierPcs = pcs
+        if (ecran == Ecran.RECHERCHE) rafraichirRecherche()
+        traiterResultats()
+    }
+
+    /** Plusieurs PC, PC fermé à la main ou appairage refusé : on laisse choisir au lieu d'ouvrir tout seul. */
+    private fun montrerCartes(): Boolean {
+        val pcs = dernierPcs
+        return pcs.size > 1 || (pcs.size == 1 && (!autoOuvrir || refusePour == pcs[0].nom))
+    }
+
+    private fun rafraichirRecherche() {
+        recherche?.maj(dernieresCartes, dernierPcs, montrerCartes(), appairageEnCours, note) { reglages.cleDe(it.nom) != null }
+    }
+
+    /** Un seul PC trouvé : on y va sans liste ni clic (connu = ouverture ; inconnu = appairage puis ouverture). */
+    private fun traiterResultats() {
+        if ((ecran == Ecran.RECHERCHE || ecran == Ecran.REFUS) && dernierPcs.size == 1 && autoOuvrir && direct == null) agir(dernierPcs[0], aLaMain = false)
     }
 
     /** Ouvre l'écran du PC si on a sa clé ; sinon s'appaire d'abord (POST /appairer), puis ouvre. */
@@ -205,8 +295,8 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
 
     private fun appairer(pc: Pc) {
         appairageEnCours = true
-        messageCle.setTextColor(DISCRET)
-        messageCle.text = "Appairage avec ${pc.nom}…"
+        note = "Appairage avec ${pc.nom}…"
+        rafraichirRecherche()
         Thread {
             val r = Reseau.appairer(pc, Build.MODEL ?: "Android")
             runOnUiThread {
@@ -214,33 +304,40 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
                 when (r) {
                     is ResultatAppairage.Cle -> {
                         refusePour = null
+                        note = null
                         reglages.enregistrer(pc.nom, r.cle)
-                        majMessageCle()
-                        if (visible && direct == null) ouvrirDirect(pc, r.cle)
+                        if (visible && direct == null) ouvrirDirect(pc, r.cle) else rafraichirRecherche()
                     }
                     is ResultatAppairage.Refuse -> {
                         refusePour = pc.nom
-                        messageCle.setTextColor(ORANGE)
-                        messageCle.text = r.aide
+                        note = null
+                        if (direct == null) montrerRefus(pc, r.aide)
                     }
                     is ResultatAppairage.Echec -> {
                         refusePour = pc.nom
-                        messageCle.setTextColor(ROUGE)
-                        messageCle.text = "Appairage impossible : ${r.raison}."
+                        note = "Appairage impossible : ${r.raison}."
+                        rafraichirRecherche()
                     }
                 }
             }
         }.start()
     }
 
-    private fun majMessageCle() {
-        if (!reglages.aUnAppairage()) {
-            messageCle.setTextColor(DISCRET)
-            messageCle.text = "Pas encore appairé : l'appairage se fait tout seul à la première connexion au PC."
-        } else {
-            messageCle.setTextColor(DISCRET)
-            messageCle.text = "Appairé" + (if (reglages.nomPc.isNotEmpty()) " avec ${reglages.nomPc}" else "") + "."
+    private fun connexionManuelle(saisieBrute: String) {
+        val saisie = saisieBrute.trim().removePrefix("http://").trimEnd('/')
+        val hote = saisie.substringBefore(':')
+        val port = saisie.substringAfter(':', "").toIntOrNull() ?: PORT_PAR_DEFAUT
+        if (!Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(hote)) {
+            Toast.makeText(this, "Entrez une adresse comme 192.168.123.181:4910", Toast.LENGTH_LONG).show()
+            return
         }
+        Thread {
+            val pc = Reseau.presence(hote, port, 1500, 2000)
+            runOnUiThread {
+                if (pc == null) Toast.makeText(this, "Aucun PC Screeno à cette adresse", Toast.LENGTH_LONG).show()
+                else agir(pc, aLaMain = true)
+            }
+        }.start()
     }
 
     // ---------------------------------------------------------------- Direct
@@ -248,31 +345,29 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
     private fun ouvrirDirect(pc: Pc, cle: String) {
         if (direct != null) return
         arreterRecherche()
+        recherche = null
+        note = null
+        ecran = Ecran.DIRECT
         pcAffiche = pc
         reglages.dernierHote = pc.ip
         reglages.dernierPort = pc.port
         val zv = ZoomView(this)
-        val etat = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            background = fond(Color.parseColor("#B0000000"), 10f)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            text = "Connexion à ${pc.nom}…"
-        }
-        val fermer = Button(this).apply {
-            text = "✕"
-            setTextColor(Color.WHITE)
-            background = fond(Color.parseColor("#80000000"), 20f)
-            alpha = 0.7f
-            setOnClickListener { fermerDirect() }
-        }
+        val sur = DirectOverlay(this, ui,
+            surQuitter = { fermerDirect() },
+            surMoins = { zv.zoomerDe(1f / 1.25f) },
+            surPlus = { zv.zoomerDe(1.25f) },
+            surAide = { surcouche?.montrerGestes() },
+            surGestesCompris = { reglages.gestesVus = true })
+        zv.surZoom = { sur.majZoom(it) }
+        zv.surToucher = { sur.montrerBarre() }
         val racine = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(android.graphics.Color.BLACK)
             addView(zv, FrameLayout.LayoutParams(-1, -1))
-            addView(etat, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(10), 0, 0) })
-            addView(fermer, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(10), dp(12), 0) })
+            addView(sur, FrameLayout.LayoutParams(-1, -1))
         }
-        direct = racine; vue = zv; etatDirect = etat
+        direct = racine; vue = zv; surcouche = sur
+        enDirectMaintenant = false
+        imagesDepuisTic = 0
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 28) {
@@ -280,43 +375,50 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
         }
         setContentView(racine)
         immersif(true)
+        sur.majEtat(DirectOverlay.CONNEXION, pc.nom, 0, 1)
+        if (!reglages.gestesVus) sur.montrerGestes()
+        rythme.removeCallbacks(ticLien)
+        rythme.postDelayed(ticLien, 1000)
         flux = FluxMjpeg(pc, cle, pc.port, this).also { it.demarrer() }
     }
 
     private fun fermerDirect(rouvrirSeul: Boolean = false) {
-        autoOuvrir = rouvrirSeul // fermé à la main : on reste sur l'accueil, sinon l'écran se rouvrirait aussitôt
+        autoOuvrir = rouvrirSeul // fermé à la main : on reste sur la recherche, sinon l'écran se rouvrirait aussitôt
+        rythme.removeCallbacks(ticLien)
         flux?.arreter(); flux = null
-        direct = null; vue = null; etatDirect = null; pcAffiche = null
+        direct = null; vue = null; surcouche = null; pcAffiche = null
+        enDirectMaintenant = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        montrerAccueil()
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        immersif(false)
+        debutRecherche = SystemClock.elapsedRealtime()
+        montrerRecherche()
         lancerRecherche()
     }
 
-    private fun montrerAccueil() {
-        (accueil.parent as? ViewGroup)?.removeView(accueil)
-        setContentView(accueil)
-        immersif(false)
-        majMessageCle()
+    override fun surImage(image: Bitmap) {
+        imagesDepuisTic++
+        vue?.afficher(image)
     }
 
-    override fun surImage(image: Bitmap) { vue?.afficher(image) }
-
-    override fun surEtat(texte: String, enDirect: Boolean) {
-        val t = etatDirect ?: return
-        t.text = if (enDirect) "● En direct — ${pcAffiche?.nom ?: ""}" else texte
-        t.visibility = View.VISIBLE
-        if (enDirect) t.postDelayed({ if (etatDirect === t && t.text.startsWith("●")) t.visibility = View.GONE }, 2500)
+    override fun surEtat(texte: String, enDirect: Boolean, essai: Int) {
+        val sur = surcouche ?: return
+        val nom = pcAffiche?.nom ?: ""
+        enDirectMaintenant = enDirect
+        when {
+            enDirect -> { vue?.perdu(false); sur.majEtat(DirectOverlay.DIRECT, nom, 0, forceLien) }
+            essai >= 1 -> { vue?.perdu(true); sur.majEtat(DirectOverlay.PERDU, nom, essai, 1) }
+            else -> sur.majEtat(DirectOverlay.CONNEXION, nom, 0, 1)
+        }
     }
 
     override fun surCleRefusee() {
         if (direct == null) return
-        // Le PC ne reconnaît plus la clé : on l'oublie ; l'accueil se réappaire seul (si la fenêtre du PC est ouverte).
+        // Le PC ne reconnaît plus la clé : on l'oublie ; la recherche se réappaire seule (si la fenêtre du PC est ouverte).
         pcAffiche?.let { reglages.oublier(it.nom) }
         refusePour = null
+        note = "Le PC ne reconnaît plus ce téléphone. Réappairage en cours…"
         fermerDirect(rouvrirSeul = true)
-        messageCle.setTextColor(ORANGE)
-        messageCle.text = "Le PC ne reconnaît plus ce téléphone. Réappairage en cours…"
     }
 
     override fun surNouvelleAdresse(pc: Pc) {
@@ -345,74 +447,7 @@ class MainActivity : Activity(), FluxMjpeg.Ecouteur {
         }
     }
 
-    // ---------------------------------------------------------------- Construction de l'accueil (sans XML)
-
-    private fun construireAccueil(): ScrollView {
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(36), dp(22), dp(24))
-        }
-        fun texte(t: String, sp: Float, c: Int, gras: Boolean = false) = TextView(this).apply {
-            text = t; setTextSize(TypedValue.COMPLEX_UNIT_SP, sp); setTextColor(c)
-            if (gras) setTypeface(typeface, Typeface.BOLD)
-        }
-        col.addView(texte("Screeno", 32f, ACCENT, true))
-        col.addView(texte("L'écran du PC, en direct, par le câble USB.", 15f, DISCRET), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
-
-        statut = texte("Recherche du modem USB…", 15f, DISCRET)
-        col.addView(statut)
-        listePc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(listePc, LinearLayout.LayoutParams(-1, -2))
-        messageCle = texte("", 14f, DISCRET)
-        col.addView(messageCle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
-
-        col.addView(texte("Connexion manuelle (secours)", 14f, TEXTE, true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(30) })
-        champManuel = EditText(this).apply {
-            hint = "IP:port, ex. 192.168.123.181:4910"
-            setHintTextColor(DISCRET)
-            setTextColor(TEXTE)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO
-            setSingleLine()
-            setOnEditorActionListener { _, _, _ -> connexionManuelle(); true }
-        }
-        col.addView(champManuel, LinearLayout.LayoutParams(-1, -2))
-        val bouton = Button(this).apply {
-            isAllCaps = false
-            text = "Connecter"
-            setTextColor(Color.WHITE)
-            background = fond(Color.parseColor("#30363D"), 12f)
-            setOnClickListener { connexionManuelle() }
-        }
-        col.addView(bouton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        col.addView(texte("Screeno ${versionApp()} · logiciel libre", 12f, DISCRET), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(36) })
-        return ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; addView(col) }
-    }
-
-    private fun connexionManuelle() {
-        val saisie = champManuel.text.toString().trim().removePrefix("http://").trimEnd('/')
-        val hote = saisie.substringBefore(':')
-        val port = saisie.substringAfter(':', "").toIntOrNull() ?: PORT_PAR_DEFAUT
-        if (!Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(hote)) {
-            Toast.makeText(this, "Entrez une adresse comme 192.168.123.181:4910", Toast.LENGTH_LONG).show()
-            return
-        }
-        Thread {
-            val pc = Reseau.presence(hote, port, 1500, 2000)
-            runOnUiThread {
-                if (pc == null) Toast.makeText(this, "Aucun PC Screeno à cette adresse", Toast.LENGTH_LONG).show()
-                else agir(pc, aLaMain = true)
-            }
-        }.start()
-    }
-
     private fun versionApp(): String = try {
         packageManager.getPackageInfo(packageName, 0).versionName ?: ""
     } catch (_: Exception) { "" }
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    private fun fond(couleur: Int, rayonDp: Float) = GradientDrawable().apply {
-        setColor(couleur); cornerRadius = rayonDp * resources.displayMetrics.density
-    }
 }

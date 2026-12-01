@@ -1,0 +1,4 @@
+# Les scripts Linux doivent rester en fins de ligne LF, même cloné ou édité sous Windows.
+*.sh text eol=lf
+*.desktop text eol=lf
+*.service text eol=lf

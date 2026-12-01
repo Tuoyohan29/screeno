@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="fond">#0E1116</color>
-    <color name="icone_fond">#0E1116</color>
+    <!-- Palette Screeno (planche de design) -->
+    <color name="bleu">#2348FF</color>
+    <color name="citron">#C8F53A</color>
+    <color name="encre">#0A1033</color>
+    <color name="fond">#FFFFFF</color>
+    <color name="icone_fond">#2348FF</color>
 </resources>

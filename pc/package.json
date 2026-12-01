@@ -1,0 +1,6 @@
+{
+  "name": "screeno-pc",
+  "private": true,
+  "description": "Serveur PC de Screeno (Windows et Linux), sans dépendance",
+  "scripts": { "test": "node --test" }
+}
