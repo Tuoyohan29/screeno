@@ -1,0 +1,22 @@
+# Secrets et journaux
+pc/cle.txt
+pc/*.log
+*.log
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.jks
+*.keystore
+livrables/
+pc/lien.txt
+pc/telephones.json
+pc/appairage-ouvert
+pc/construction/node_modules/
+pc/construction/tmp/
+
+# Notes internes
+MEMOIRE-AGENT.md
